@@ -1306,9 +1306,8 @@ impl Drop for Buffer {
     }
 }
 
-/// A 2D image in device memory, with one view of all of it.
 /// `Attachments` collects the attachments of a rendering: color attachments in order, and an
-/// optional depth attachment. `CommandBuffer.begin_rendering_with` begins it.
+/// optional depth attachment. `CommandBuffer.beginRenderingWith` begins it.
 #[hxn::interface]
 pub struct Attachments {
     colors: Vec<(vk::ImageView, LoadOp, [f32; 4])>,
@@ -1361,6 +1360,7 @@ impl Attachments {
     }
 }
 
+/// A 2D image in device memory, with one view of all of it.
 #[hxn::interface]
 pub struct Image {
     shared: Arc<DeviceShared>,

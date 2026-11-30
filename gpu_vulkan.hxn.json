@@ -368,7 +368,7 @@
     },
     {
       "name": "Attachments",
-      "docs": "A 2D image in device memory, with one view of all of it.\n`Attachments` collects the attachments of a rendering: color attachments in order, and an\noptional depth attachment. `CommandBuffer.begin_rendering_with` begins it.",
+      "docs": "`Attachments` collects the attachments of a rendering: color attachments in order, and an\noptional depth attachment. `CommandBuffer.beginRenderingWith` begins it.",
       "methods": [
         {
           "name": "create",
@@ -400,6 +400,7 @@
     },
     {
       "name": "Image",
+      "docs": "A 2D image in device memory, with one view of all of it.",
       "methods": [
         {
           "name": "width",

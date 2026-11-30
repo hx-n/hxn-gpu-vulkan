@@ -2,9 +2,8 @@
 package hxn.gpu.vulkan;
 
 /**
-	A 2D image in device memory, with one view of all of it.
 	`Attachments` collects the attachments of a rendering: color attachments in order, and an
-	optional depth attachment. `CommandBuffer.begin_rendering_with` begins it.
+	optional depth attachment. `CommandBuffer.beginRenderingWith` begins it.
 **/
 @:build(hxn.Log.bind())
 class Attachments {
