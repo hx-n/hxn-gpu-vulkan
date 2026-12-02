@@ -1,6 +1,6 @@
 [package]
 name = "hxn-gpu-vulkan"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2024"
 description = "Vulkan for Haxe: devices, buffers, images, descriptor sets, pipelines and command buffers with explicit barriers"
 repository = "https://github.com/hx-n/hxn-gpu-vulkan"
@@ -15,7 +15,7 @@ name = "hxn_gpu_vulkan"
 library = "gpu_vulkan"
 haxelib = "hxn-gpu-vulkan"
 contributors = ["darmie", "rayzor"]
-releasenote = "Present to a window in the format its surface offers, which on Android is RGBA."
+releasenote = "Depends on hxn with no version, so haxelib takes a dev link to hxn or the installed hxn, and lists the hxn that generated it, 0.3.18, which hxn.Bind.lib compares with the hxn in use. Needs hxn 0.3.18."
 # The check `hxn check` and `hxn run` build.
 haxe = "examples/check"
 haxe-flags = ["-lib", "hxnsl"]
@@ -23,8 +23,8 @@ haxe-flags = ["-lib", "hxnsl"]
 init = ["hxn.gpu.vulkan.Shaders.register()"]
 
 [dependencies]
-hxn = { git = "https://github.com/hx-n/hxn.git", tag = "v0.3.9" }
-hxn-future = { git = "https://github.com/hx-n/hxn.git", tag = "v0.3.9" }
+hxn = { git = "https://github.com/hx-n/hxn.git", tag = "v0.3.18" }
+hxn-future = { git = "https://github.com/hx-n/hxn.git", tag = "v0.3.18" }
 # Loads the Vulkan loader at run time, so the library links against no Vulkan SDK.
 ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
 # Surfaces for each window system, from the handles hxn-window gives.
