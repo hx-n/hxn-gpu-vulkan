@@ -12,6 +12,7 @@ runs:
     - uses: dtolnay/rust-toolchain@master
       with:
         toolchain: nightly-2026-08-25
+        components: llvm-tools
     - uses: Swatinem/rust-cache@v2
     # setup-haxe has no Haxe for arm64 macOS, which Homebrew has.
     - if: runner.os == 'Windows' || (runner.os == 'Linux' && runner.arch != 'ARM64')
