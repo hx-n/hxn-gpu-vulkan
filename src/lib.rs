@@ -1674,8 +1674,30 @@ fn make_swapchain(
             .find(|m| modes.contains(m))
             .unwrap_or(vk::PresentModeKHR::FIFO)
     };
+    // The compositor rotates frames to the display, so the images are drawn upright in the
+    // window's orientation. Android reports the current extent in the display's natural
+    // orientation, which a quarter turn swaps.
+    let transform = if caps
+        .supported_transforms
+        .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+    {
+        vk::SurfaceTransformFlagsKHR::IDENTITY
+    } else {
+        caps.current_transform
+    };
+    let quarter_turn = transform == vk::SurfaceTransformFlagsKHR::IDENTITY
+        && caps.current_transform.intersects(
+            vk::SurfaceTransformFlagsKHR::ROTATE_90 | vk::SurfaceTransformFlagsKHR::ROTATE_270,
+        );
     let extent = if caps.current_extent.width != u32::MAX {
-        caps.current_extent
+        if quarter_turn {
+            vk::Extent2D {
+                width: caps.current_extent.height,
+                height: caps.current_extent.width,
+            }
+        } else {
+            caps.current_extent
+        }
     } else {
         vk::Extent2D {
             width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
@@ -1711,7 +1733,7 @@ fn make_swapchain(
         .image_array_layers(1)
         .image_usage(usage)
         .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-        .pre_transform(caps.current_transform)
+        .pre_transform(transform)
         .composite_alpha(alpha)
         .present_mode(mode)
         .clipped(true)
