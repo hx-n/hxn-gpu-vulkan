@@ -10,7 +10,7 @@ use std::num::NonZeroIsize;
 use std::ptr::NonNull;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use ash::vk;
 use hxn_future::Future;
@@ -54,6 +54,8 @@ struct DeviceShared {
     // Whether the device has VK_KHR_swapchain, which presenting needs.
     presents: bool,
     physical: vk::PhysicalDevice,
+    // Sends `Device.submit`'s fences to the thread that waits for them, started by the first.
+    waiter: OnceLock<mpsc::Sender<Submitted>>,
 }
 
 impl Drop for DeviceShared {
@@ -66,7 +68,43 @@ impl Drop for DeviceShared {
     }
 }
 
+// Work from `Device.submit`: the fence it signals, the command buffer it keeps alive, and the
+// future that settles when the fence signals.
+struct Submitted {
+    fence: vk::Fence,
+    recorded: Arc<Recorded>,
+    completer: hxn_future::Completer<()>,
+}
+
+impl Submitted {
+    fn wait(self) {
+        let d = &self.recorded.shared.device;
+        let waited = unsafe { d.wait_for_fences(&[self.fence], true, u64::MAX) };
+        unsafe { d.destroy_fence(self.fence, None) };
+        drop(self.recorded);
+        match waited {
+            Ok(()) => self.completer.resolve(()),
+            Err(e) => self.completer.reject(failed("waiting for the GPU", e)),
+        };
+    }
+}
+
 impl DeviceShared {
+    // One thread waits for every submit's fence, in submission order, which is the order one
+    // queue signals them in. A thread for each submit would make the driver set up per-thread
+    // state for every frame. The thread ends when the device's last object is dropped.
+    fn waiter(&self) -> Result<&mpsc::Sender<Submitted>, String> {
+        if let Some(sender) = self.waiter.get() {
+            return Ok(sender);
+        }
+        let (sender, receiver) = mpsc::channel::<Submitted>();
+        std::thread::Builder::new()
+            .name("hxn-gpu-vulkan fences".into())
+            .spawn(move || receiver.into_iter().for_each(Submitted::wait))
+            .map_err(|e| format!("starting the thread that waits for the GPU: {e}"))?;
+        Ok(self.waiter.get_or_init(|| sender))
+    }
+
     fn memory_type(&self, bits: u32, wanted: vk::MemoryPropertyFlags) -> Result<u32, String> {
         (0..self.memory.memory_type_count)
             .find(|&i| {
@@ -506,6 +544,7 @@ impl Instance {
                 memory,
                 presents,
                 physical: pd,
+                waiter: OnceLock::new(),
             }),
         })
     }
@@ -1170,14 +1209,19 @@ impl Device {
 
     /// Submits `commands`, ending it first. The future settles when the GPU has finished them.
     pub fn submit(&self, commands: &mut CommandBuffer) -> Result<Future<()>, String> {
+        let waiter = self.shared.waiter()?;
         let (fence, recorded) = self.submit_fenced(commands)?;
+        let (completer, future) = hxn_future::pending();
         // The command buffer stays alive until the fence signals, whatever Haxe does with it.
-        Ok(hxn_future::spawn_blocking(move || {
-            let d = &recorded.shared.device;
-            let waited = unsafe { d.wait_for_fences(&[fence], true, u64::MAX) };
-            unsafe { d.destroy_fence(fence, None) };
-            waited.map_err(|e| failed("waiting for the GPU", e))
-        }))
+        let submitted = Submitted {
+            fence,
+            recorded,
+            completer,
+        };
+        if let Err(mpsc::SendError(submitted)) = waiter.send(submitted) {
+            submitted.wait();
+        }
+        Ok(future)
     }
 }
 
