@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "hxn-gpu-vulkan"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "ash",
  "ash-window",

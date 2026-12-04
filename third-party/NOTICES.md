@@ -24,7 +24,6 @@ When redistributing binaries, retain the applicable notices and license texts.
 | foreign-types 0.5.0 | MIT/Apache-2.0 | [LICENSE-APACHE](licenses/foreign-types-0.5.0/LICENSE-APACHE), [LICENSE-MIT](licenses/foreign-types-0.5.0/LICENSE-MIT) |
 | foreign-types-macros 0.2.4 | MIT/Apache-2.0 | [LICENSE-APACHE](licenses/foreign-types-macros-0.2.4/LICENSE-APACHE), [LICENSE-MIT](licenses/foreign-types-macros-0.2.4/LICENSE-MIT) |
 | foreign-types-shared 0.3.1 | MIT/Apache-2.0 | [LICENSE-APACHE](licenses/foreign-types-shared-0.3.1/LICENSE-APACHE), [LICENSE-MIT](licenses/foreign-types-shared-0.3.1/LICENSE-MIT) |
-| hl_abi 0.1.0 | MIT | [LICENSE-MIT](licenses/hl_abi-0.1.0/LICENSE-MIT), [UPSTREAM-MANIFEST.txt](licenses/hl_abi-0.1.0/UPSTREAM-MANIFEST.txt) |
 | hxn 0.3.18 | Apache-2.0 | [LICENSE](licenses/hxn-0.3.18/LICENSE) |
 | hxn-abi 0.3.18 | Apache-2.0 | [LICENSE](licenses/hxn-abi-0.3.18/LICENSE) |
 | hxn-future 0.3.18 | Apache-2.0 | [LICENSE](licenses/hxn-future-0.3.18/LICENSE) |
