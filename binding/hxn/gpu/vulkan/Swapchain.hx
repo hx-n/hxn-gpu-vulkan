@@ -22,15 +22,15 @@ class Swapchain {
 
 	/**
 		Waits for the window system's next image, and returns it to render into. It stays
-		this swapchain's: `present` shows it, and closing the returned image frees only its view.
+		this swapchain's: `present` shows it, and closing the returned image frees nothing.
 	**/
 	public function acquire():Image
 		return Image.hxnAdopt(HxnGpuVulkanNative.swapchain_acquire(hxnRaw));
 
 	/**
-		Shows the image `acquire` gave, once the work submitted before has finished; it must be
-		in `Layout.Present`. Returns false when the window changed and the swapchain needs
-		`resize`.
+		Shows the image `acquire` gave once the work submitted before has finished, without
+		waiting for that work. The image must be in `Layout.Present`. Returns false when the
+		window changed and the swapchain needs `resize`.
 	**/
 	public function present():Bool
 		return HxnGpuVulkanNative.swapchain_present(hxnRaw);
