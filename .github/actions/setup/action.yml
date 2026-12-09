@@ -57,7 +57,9 @@ runs:
       run: |
         temp="$(cygpath -u "$RUNNER_TEMP")"
         gh release download 1.15 --repo HaxeFoundation/hashlink --pattern '*-win.zip' --dir "$temp"
-        unzip -q "$temp"/*-win.zip -d "$temp/hl"
+        zip="$(ls "$temp"/*-win.zip)"
+        # Windows images do not all have unzip. PowerShell extracts on each of them.
+        pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$zip")' -DestinationPath '$(cygpath -w "$temp/hl")'"
         dir="$(dirname "$(find "$temp/hl" -name hl.exe | head -1)")"
         cygpath -w "$dir" >> "$GITHUB_PATH"
         # Where hxn finds libhl.lib, whichever VM runs the program.
