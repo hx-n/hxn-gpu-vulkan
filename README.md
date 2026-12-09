@@ -89,10 +89,12 @@ Android surfaces offer RGBA only. `Device.createSwapchain(surface, width, height
 format, vsync)` makes the images to present. Each frame, `acquire` waits for the
 next image, a render pass draws into it, a barrier moves it to `Layout.Present`,
 and `present` shows it once the work submitted before has finished. `present`
-returns false when the window has changed size; `resize` then makes the
-swapchain again. The window's surface sets the images' size, which on a
-high-density display can be larger than the size asked for: read it from
-`width` and `height`.
+does not wait for that work, so close what a frame used when its submit's
+future settles. The image from `acquire` belongs to the swapchain, and closing
+it frees nothing. `present` returns false when the window has changed size;
+`resize` then makes the swapchain again. The window's surface sets the images'
+size, which on a high-density display can be larger than the size asked for:
+read it from `width` and `height`.
 
 ```haxe
 var surface = instance.createSurface(window.platform(), window.raw(0), window.raw(1), window.raw(2), window.raw(3));

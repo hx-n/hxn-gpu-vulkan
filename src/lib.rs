@@ -10,6 +10,7 @@ use std::num::NonZeroIsize;
 use std::ptr::NonNull;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use ash::vk;
@@ -56,12 +57,34 @@ struct DeviceShared {
     physical: vk::PhysicalDevice,
     // Sends `Device.submit`'s fences to the thread that waits for them, started by the first.
     waiter: OnceLock<mpsc::Sender<Submitted>>,
+    // Command pools and fences that finished work, kept for the next frames.
+    spare: Mutex<Spare>,
 }
+
+// Each frame needs a few command buffers and fences. Reusing them saves a create and a destroy
+// call for each, and each of those waits for the driver.
+#[derive(Default)]
+struct Spare {
+    // Each pool has one buffer, which is not recording and not pending.
+    commands: Vec<(vk::CommandPool, vk::CommandBuffer)>,
+    // Each fence is unsignaled.
+    fences: Vec<vk::Fence>,
+}
+
+// The most of each kind of object that `Spare` keeps.
+const SPARE: usize = 8;
 
 impl Drop for DeviceShared {
     fn drop(&mut self) {
+        let spare = std::mem::take(self.spare.get_mut().unwrap_or_else(|e| e.into_inner()));
         unsafe {
             let _ = self.device.device_wait_idle();
+            for (pool, _) in spare.commands {
+                self.device.destroy_command_pool(pool, None);
+            }
+            for fence in spare.fences {
+                self.device.destroy_fence(fence, None);
+            }
             self.device.destroy_device(None);
         }
         let _ = &self.instance;
@@ -78,9 +101,9 @@ struct Submitted {
 
 impl Submitted {
     fn wait(self) {
-        let d = &self.recorded.shared.device;
-        let waited = unsafe { d.wait_for_fences(&[self.fence], true, u64::MAX) };
-        unsafe { d.destroy_fence(self.fence, None) };
+        let shared = &self.recorded.shared;
+        let waited = unsafe { shared.device.wait_for_fences(&[self.fence], true, u64::MAX) };
+        shared.return_fence(self.fence, waited.is_ok());
         drop(self.recorded);
         match waited {
             Ok(()) => self.completer.resolve(()),
@@ -103,6 +126,33 @@ impl DeviceShared {
             .spawn(move || receiver.into_iter().for_each(Submitted::wait))
             .map_err(|e| format!("starting the thread that waits for the GPU: {e}"))?;
         Ok(self.waiter.get_or_init(|| sender))
+    }
+
+    // An unsignaled fence, spare or new.
+    fn fence(&self) -> Result<vk::Fence, String> {
+        if let Some(fence) = self.spare.lock().ok().and_then(|mut s| s.fences.pop()) {
+            return Ok(fence);
+        }
+        unsafe {
+            self.device
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+        }
+        .map_err(|e| failed("creating a fence", e))
+    }
+
+    // Keeps `fence` for a later submit once it is reset, or destroys it. `signaled` is false
+    // when the wait for it failed, and the fence may still be in use.
+    fn return_fence(&self, fence: vk::Fence, signaled: bool) {
+        let d = &self.device;
+        if signaled
+            && unsafe { d.reset_fences(&[fence]) }.is_ok()
+            && let Ok(mut spare) = self.spare.lock()
+            && spare.fences.len() < SPARE
+        {
+            spare.fences.push(fence);
+            return;
+        }
+        unsafe { d.destroy_fence(fence, None) };
     }
 
     fn memory_type(&self, bits: u32, wanted: vk::MemoryPropertyFlags) -> Result<u32, String> {
@@ -545,6 +595,7 @@ impl Instance {
                 presents,
                 physical: pd,
                 waiter: OnceLock::new(),
+                spare: Mutex::new(Spare::default()),
             }),
         })
     }
@@ -1127,39 +1178,60 @@ impl Device {
     /// A primary command buffer, from a pool of its own, ready to record.
     pub fn create_command_buffer(&self) -> Result<CommandBuffer, String> {
         let d = &self.shared.device;
-        let pool = unsafe {
-            d.create_command_pool(
-                &vk::CommandPoolCreateInfo::default()
-                    .queue_family_index(self.shared.family)
-                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-                None,
-            )
-        }
-        .map_err(|e| failed("creating the command pool", e))?;
-        let buffer = unsafe {
-            d.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )
-        }
-        .map_err(|e| failed("allocating the command buffer", e))?[0];
-        unsafe {
+        let spare = self
+            .shared
+            .spare
+            .lock()
+            .ok()
+            .and_then(|mut s| s.commands.pop());
+        let (pool, buffer) = match spare {
+            Some(pair) => pair,
+            None => {
+                let pool = unsafe {
+                    d.create_command_pool(
+                        &vk::CommandPoolCreateInfo::default()
+                            .queue_family_index(self.shared.family)
+                            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                        None,
+                    )
+                }
+                .map_err(|e| failed("creating the command pool", e))?;
+                let allocated = unsafe {
+                    d.allocate_command_buffers(
+                        &vk::CommandBufferAllocateInfo::default()
+                            .command_pool(pool)
+                            .level(vk::CommandBufferLevel::PRIMARY)
+                            .command_buffer_count(1),
+                    )
+                };
+                match allocated {
+                    Ok(buffers) => (pool, buffers[0]),
+                    Err(e) => {
+                        unsafe { d.destroy_command_pool(pool, None) };
+                        return Err(failed("allocating the command buffer", e));
+                    }
+                }
+            }
+        };
+        // The pool's flag lets begin reset a buffer that recorded before.
+        let begun = unsafe {
             d.begin_command_buffer(
                 buffer,
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )
+        };
+        if let Err(e) = begun {
+            unsafe { d.destroy_command_pool(pool, None) };
+            return Err(failed("beginning the command buffer", e));
         }
-        .map_err(|e| failed("beginning the command buffer", e))?;
         Ok(CommandBuffer {
             recorded: Arc::new(Recorded {
                 shared: self.shared.clone(),
                 pool,
                 buffer,
+                ended: AtomicBool::new(false),
             }),
-            ended: false,
         })
     }
 
@@ -1201,9 +1273,8 @@ impl Device {
     #[hxn(blocking)]
     pub fn submit_and_wait(&self, commands: &mut CommandBuffer) -> Result<(), String> {
         let (fence, _) = self.submit_fenced(commands)?;
-        let d = &self.shared.device;
-        let waited = unsafe { d.wait_for_fences(&[fence], true, u64::MAX) };
-        unsafe { d.destroy_fence(fence, None) };
+        let waited = unsafe { self.shared.device.wait_for_fences(&[fence], true, u64::MAX) };
+        self.shared.return_fence(fence, waited.is_ok());
         waited.map_err(|e| failed("waiting for the GPU", e))
     }
 
@@ -1232,8 +1303,7 @@ impl Device {
     ) -> Result<(vk::Fence, Arc<Recorded>), String> {
         commands.end_recording()?;
         let d = &self.shared.device;
-        let fence = unsafe { d.create_fence(&vk::FenceCreateInfo::default(), None) }
-            .map_err(|e| failed("creating a fence", e))?;
+        let fence = self.shared.fence()?;
         let buffers = [commands.recorded.buffer];
         let submits = [vk::SubmitInfo::default().command_buffers(&buffers)];
         let queue = self
@@ -1244,7 +1314,7 @@ impl Device {
         let submitted = unsafe { d.queue_submit(*queue, &submits, fence) };
         drop(queue);
         if let Err(e) = submitted {
-            unsafe { d.destroy_fence(fence, None) };
+            self.shared.return_fence(fence, true);
             return Err(failed("submitting", e));
         }
         Ok((fence, commands.recorded.clone()))
@@ -1414,7 +1484,7 @@ pub struct Image {
     width: u32,
     height: u32,
     aspect: vk::ImageAspectFlags,
-    // False for a swapchain's image, which the swapchain owns; only the view is this one's.
+    // False for a swapchain's image: the swapchain owns the image and its view.
     owned: bool,
 }
 
@@ -1431,13 +1501,14 @@ impl Image {
 
 impl Drop for Image {
     fn drop(&mut self) {
+        if !self.owned {
+            return;
+        }
         let d = &self.shared.device;
         unsafe {
             d.destroy_image_view(self.view, None);
-            if self.owned {
-                d.destroy_image(self.image, None);
-                d.free_memory(self.memory, None);
-            }
+            d.destroy_image(self.image, None);
+            d.free_memory(self.memory, None);
         }
     }
 }
@@ -1450,6 +1521,10 @@ pub struct Swapchain {
     loader: ash::khr::swapchain::Device,
     swapchain: vk::SwapchainKHR,
     images: Vec<vk::Image>,
+    // For each image: its view, which outlives the work that renders into it, and the
+    // semaphore that `present` signals after that work and waits on.
+    views: Vec<vk::ImageView>,
+    rendered: Vec<vk::Semaphore>,
     format: Format,
     vsync: bool,
     width: u32,
@@ -1464,6 +1539,7 @@ impl Drop for Swapchain {
         let d = &self.device.device;
         unsafe {
             let _ = d.device_wait_idle();
+            destroy_frames(&self.device, &mut self.views, &mut self.rendered);
             self.loader.destroy_swapchain(self.swapchain, None);
             d.destroy_fence(self.acquired_fence, None);
         }
@@ -1482,7 +1558,7 @@ impl Swapchain {
     }
 
     /// Waits for the window system's next image, and returns it to render into. It stays
-    /// this swapchain's: `present` shows it, and closing the returned image frees only its view.
+    /// this swapchain's: `present` shows it, and closing the returned image frees nothing.
     #[hxn(blocking)]
     pub fn acquire(&mut self) -> Result<Image, String> {
         if self.acquired.is_some() {
@@ -1505,17 +1581,10 @@ impl Swapchain {
                 .map_err(|e| failed("resetting a fence", e))?;
         }
         let image = self.images[index as usize];
-        let view = unsafe {
-            d.create_image_view(
-                &vk::ImageViewCreateInfo::default()
-                    .image(image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(self.format.raw())
-                    .subresource_range(whole(vk::ImageAspectFlags::COLOR)),
-                None,
-            )
-        }
-        .map_err(|e| failed("creating the window image's view", e))?;
+        let view = *self
+            .views
+            .get(index as usize)
+            .ok_or("the swapchain has no view of its image")?;
         self.acquired = Some(index);
         Ok(Image {
             shared: self.device.clone(),
@@ -1529,9 +1598,9 @@ impl Swapchain {
         })
     }
 
-    /// Shows the image `acquire` gave, once the work submitted before has finished; it must be
-    /// in `Layout.Present`. Returns false when the window changed and the swapchain needs
-    /// `resize`.
+    /// Shows the image `acquire` gave once the work submitted before has finished, without
+    /// waiting for that work. The image must be in `Layout.Present`. Returns false when the
+    /// window changed and the swapchain needs `resize`.
     #[hxn(blocking)]
     pub fn present(&mut self) -> Result<bool, String> {
         let index = self
@@ -1543,11 +1612,22 @@ impl Swapchain {
             .queue
             .lock()
             .map_err(|_| "the queue's lock is poisoned")?;
-        unsafe { self.device.device.queue_wait_idle(*queue) }
-            .map_err(|e| failed("waiting for the GPU", e))?;
+        let rendered = [*self
+            .rendered
+            .get(index as usize)
+            .ok_or("the swapchain has no semaphore for its image")?];
+        // A semaphore signal covers every command submitted before it on the queue.
+        let signal = [vk::SubmitInfo::default().signal_semaphores(&rendered)];
+        unsafe {
+            self.device
+                .device
+                .queue_submit(*queue, &signal, vk::Fence::null())
+        }
+        .map_err(|e| failed("submitting", e))?;
         let swapchains = [self.swapchain];
         let indices = [index];
         let info = vk::PresentInfoKHR::default()
+            .wait_semaphores(&rendered)
             .swapchains(&swapchains)
             .image_indices(&indices);
         match unsafe { self.loader.queue_present(*queue, &info) } {
@@ -1572,12 +1652,14 @@ impl Swapchain {
             self.vsync,
             self.swapchain,
         )?;
+        destroy_frames(&self.device, &mut self.views, &mut self.rendered);
         unsafe { self.loader.destroy_swapchain(self.swapchain, None) };
         self.swapchain = swapchain;
         self.images = images;
         self.width = w;
         self.height = h;
         self.acquired = None;
+        (self.views, self.rendered) = make_frames(&self.device, &self.images, self.format)?;
         Ok(())
     }
 }
@@ -1614,12 +1696,15 @@ impl Device {
                 .create_fence(&vk::FenceCreateInfo::default(), None)
         }
         .map_err(|e| failed("creating a fence", e))?;
+        let (views, rendered) = make_frames(&self.shared, &images, format)?;
         Ok(Swapchain {
             device: self.shared.clone(),
             surface: surface.shared.clone(),
             loader,
             swapchain,
             images,
+            views,
+            rendered,
             format,
             vsync,
             width: w,
@@ -1627,6 +1712,58 @@ impl Device {
             acquired_fence: fence,
             acquired: None,
         })
+    }
+}
+
+/// A view and a semaphore for each of a swapchain's `images`.
+fn make_frames(
+    device: &DeviceShared,
+    images: &[vk::Image],
+    format: Format,
+) -> Result<(Vec<vk::ImageView>, Vec<vk::Semaphore>), String> {
+    let d = &device.device;
+    let mut views = Vec::with_capacity(images.len());
+    let mut rendered = Vec::with_capacity(images.len());
+    for &image in images {
+        let made = unsafe {
+            d.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(format.raw())
+                    .subresource_range(whole(vk::ImageAspectFlags::COLOR)),
+                None,
+            )
+        }
+        .map_err(|e| failed("creating the window image's view", e))
+        .and_then(|view| {
+            views.push(view);
+            unsafe { d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
+                .map_err(|e| failed("creating a semaphore", e))
+        });
+        match made {
+            Ok(semaphore) => rendered.push(semaphore),
+            Err(e) => {
+                destroy_frames(device, &mut views, &mut rendered);
+                return Err(e);
+            }
+        }
+    }
+    Ok((views, rendered))
+}
+
+/// Destroys what `make_frames` made, once no work uses it.
+fn destroy_frames(
+    device: &DeviceShared,
+    views: &mut Vec<vk::ImageView>,
+    rendered: &mut Vec<vk::Semaphore>,
+) {
+    let d = &device.device;
+    for view in views.drain(..) {
+        unsafe { d.destroy_image_view(view, None) };
+    }
+    for semaphore in rendered.drain(..) {
+        unsafe { d.destroy_semaphore(semaphore, None) };
     }
 }
 
@@ -1942,11 +2079,24 @@ struct Recorded {
     shared: Arc<DeviceShared>,
     pool: vk::CommandPool,
     buffer: vk::CommandBuffer,
+    // Whether recording ended. A submit ends it.
+    ended: AtomicBool,
 }
 
 impl Drop for Recorded {
+    // The last owner is the thread that waited for the buffer's submit, or the command buffer
+    // when it was never submitted. Either way the buffer is not pending, so it can record again.
     fn drop(&mut self) {
-        unsafe { self.shared.device.destroy_command_pool(self.pool, None) };
+        let d = &self.shared.device;
+        let ended = *self.ended.get_mut() || unsafe { d.end_command_buffer(self.buffer) }.is_ok();
+        if ended
+            && let Ok(mut spare) = self.shared.spare.lock()
+            && spare.commands.len() < SPARE
+        {
+            spare.commands.push((self.pool, self.buffer));
+            return;
+        }
+        unsafe { d.destroy_command_pool(self.pool, None) };
     }
 }
 
@@ -1954,7 +2104,6 @@ impl Drop for Recorded {
 #[hxn::interface]
 pub struct CommandBuffer {
     recorded: Arc<Recorded>,
-    ended: bool,
 }
 
 #[hxn::methods]
@@ -2368,7 +2517,7 @@ impl CommandBuffer {
 
 impl CommandBuffer {
     fn recording(&self) -> Result<vk::CommandBuffer, String> {
-        if self.ended {
+        if self.recorded.ended.load(Ordering::Relaxed) {
             return Err("the command buffer was submitted; record into a new one".into());
         }
         Ok(self.recorded.buffer)
@@ -2378,7 +2527,7 @@ impl CommandBuffer {
         let cb = self.recording()?;
         unsafe { self.recorded.shared.device.end_command_buffer(cb) }
             .map_err(|e| failed("ending the command buffer", e))?;
-        self.ended = true;
+        self.recorded.ended.store(true, Ordering::Relaxed);
         Ok(())
     }
 }

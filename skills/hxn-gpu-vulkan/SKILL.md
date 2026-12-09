@@ -81,6 +81,7 @@ with an hxn-window window, then `device.createSwapchain(surface, w, h, device.su
 `surfaceFormat` returns BGRA8 or RGBA8, whichever the surface offers. Android offers RGBA only.
 Each frame: `var image = swapchain.acquire()`, render into it, barrier it to
 `Layout.Present`, submit, then `if (!swapchain.present()) swapchain.resize(w, h)`.
+`present` does not wait for the GPU: close what a frame used when its submit's future settles.
 The images take the window's size in pixels: read `swapchain.width()`.
 
 ## Blending
