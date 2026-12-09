@@ -2,11 +2,11 @@
   "inputs": [
     {
       "path": "Cargo.lock",
-      "sha256": "d78964aebec4db0b5f2fae6faefa25df29631c7abd599387a919c29881c5f266"
+      "sha256": "e3b9d6f58692e745b5704884023213bc4a4814217addca5f4c4eeec82bbad2cf"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "e47b88667b88450a8e040c5ca1843b2c6fb924bb826319b8768ddbcafd4c5b68"
+      "sha256": "b02d8e326f6e2233fa2c40d52b99b47eae7038c9166a718c5b766659695c2d7f"
     }
   ],
   "packages": [

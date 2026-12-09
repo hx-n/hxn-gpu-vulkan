@@ -1,6 +1,6 @@
 [package]
 name = "hxn-gpu-vulkan"
-version = "0.3.6"
+version = "0.3.7"
 edition = "2024"
 description = "Vulkan for Haxe: devices, buffers, images, descriptor sets, pipelines and command buffers with explicit barriers"
 repository = "https://github.com/hx-n/hxn-gpu-vulkan"
@@ -15,7 +15,7 @@ name = "hxn_gpu_vulkan"
 library = "gpu_vulkan"
 haxelib = "hxn-gpu-vulkan"
 contributors = ["darmie", "rayzor"]
-releasenote = "Device.submit waits for submitted work on one thread for each device, not one for each submit. On a rotated Android display, frames are drawn upright and the compositor rotates them. Needs hxn 0.3.18."
+releasenote = "Each frame reuses command buffers, fences and the swapchain's image views, and present does not wait for the GPU: close what a frame used when its submit's future settles. The release adds an x86_64 Android library. Needs hxn 0.3.18."
 # The check `hxn check` and `hxn run` build.
 haxe = "examples/check"
 haxe-flags = ["-lib", "hxnsl"]
