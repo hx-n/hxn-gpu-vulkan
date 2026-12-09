@@ -34,6 +34,7 @@ jobs:
           # Macs get the hxcpp library alone.
           - { os: macos-latest,  name: macos-x86_64,  runtimes: cpp,    target: x86_64-apple-darwin }
           - { os: ubuntu-latest, name: android,       runtimes: hl cpp, target: aarch64-linux-android }
+          - { os: ubuntu-latest, name: android-x86_64, runtimes: hl cpp, target: x86_64-linux-android }
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/third_party_notices.py --check
